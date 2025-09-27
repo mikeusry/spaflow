@@ -275,7 +275,7 @@ export default function TransactionList({ days = 7 }: TransactionListProps) {
 
                         {transaction.items && transaction.items.length > 0 ? (
                           <div className="overflow-x-auto">
-                            <Table size="sm">
+                            <Table>
                               <TableHead>
                                 <TableRow>
                                   <TableHeadCell className="w-24">Part #</TableHeadCell>
