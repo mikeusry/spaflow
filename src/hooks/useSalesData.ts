@@ -46,7 +46,7 @@ export function useSalesData() {
 
   const fetchSalesMetrics = async () => {
     try {
-      console.log('🚀 useSalesData - Fetching September MTD (sum of all September days)...');
+      console.log('🚀 useSalesData - fetchSalesMetrics CALLED at', new Date().toISOString());
 
       const today = new Date().toISOString().split('T')[0];
 
@@ -63,25 +63,10 @@ export function useSalesData() {
       const currentYear = currentDate.getFullYear();
       const currentMonth = currentDate.getMonth() + 1; // Convert to 1-12 for SQL compatibility
 
-      console.log('useSalesData - Current date info:', {
-        currentYear,
-        currentMonth,
-        jsMonth: currentDate.getMonth(),
-        actualDate: currentDate
-      });
 
       const monthStart = new Date(currentYear, currentDate.getMonth(), 1).toISOString().split('T')[0];
       const yearStart = new Date(currentYear, 0, 1).toISOString().split('T')[0];
 
-      // Verify September 2024 calculation
-      const september2024Start = '2024-09-01';
-      const isCurrentlySeptember2024 = currentMonth === 9 && currentYear === 2024;
-
-      console.log('useSalesData - Date ranges:', { today, weekStartDate, monthStart, yearStart });
-      console.log('useSalesData - Month start calculation:', monthStart);
-      console.log('useSalesData - Expected September start:', september2024Start);
-      console.log('useSalesData - Are we in September 2024?', isCurrentlySeptember2024);
-      console.log('useSalesData - Month start matches September?', monthStart === september2024Start);
 
       // Deduplication function to avoid counting same transaction multiple times
       const deduplicateTransactions = (transactions: any[]) => {
@@ -106,18 +91,14 @@ export function useSalesData() {
         .order('transaction_close_date', { ascending: false });
 
       if (todayError) throw todayError;
-      console.log('useSalesData - Today raw data count:', todayData?.length || 0);
 
       // Deduplicate transactions by rb_transaction_id (same as useGroupedTransactions)
       const deduplicatedTodayData = deduplicateTransactions(todayData || []);
-      console.log('useSalesData - Today after dedup:', deduplicatedTodayData.length);
 
       // Filter out quotes using transaction_type directly (no joins like useGroupedTransactions)
       const todayCompletedSales = deduplicatedTodayData.filter(t => t.transaction_type !== 'Q');
-      console.log('useSalesData - Today after quote filter:', todayCompletedSales.length);
 
       const todaySales = todayCompletedSales.reduce((sum, t) => sum + (t.transaction_total || 0), 0);
-      console.log('useSalesData - Today sales total:', todaySales);
 
       // WTD (Week-to-Date) sales - using same approach as useGroupedTransactions
       const { data: wtdData, error: wtdError } = await supabase
@@ -129,82 +110,72 @@ export function useSalesData() {
         .order('transaction_close_date', { ascending: false });
 
       if (wtdError) throw wtdError;
-      console.log('useSalesData - WTD raw data count:', wtdData?.length || 0);
 
       const deduplicatedWtdData = deduplicateTransactions(wtdData || []);
       const wtdCompletedSales = deduplicatedWtdData.filter(t => t.transaction_type !== 'Q');
       const wtdRevenue = wtdCompletedSales.reduce((sum, t) => sum + (t.transaction_total || 0), 0);
-      console.log('useSalesData - WTD sales total:', wtdRevenue);
 
-      // Test query to see total available MTD transactions
-      const { data: mtdTestData, count: mtdTestCount } = await supabase
-        .from('rb_transactions')
-        .select('*', { count: 'exact' })
-        .gte('transaction_close_date', `${monthStart}T00:00:00`)
-        .gt('transaction_total', 0);
+      // MTD: Get current month transactions with proper date bounds
+      // CRITICAL: Must paginate to get ALL records (Supabase 1000 row limit)
+      const nextMonth = currentMonth === 12 ? 1 : currentMonth + 1;
+      const nextMonthYear = currentMonth === 12 ? currentYear + 1 : currentYear;
+      const monthEnd = `${nextMonthYear}-${String(nextMonth).padStart(2, '0')}-01T00:00:00`;
 
-      console.log('useSalesData - MTD TEST: Total transactions available this month:', mtdTestCount);
-      console.log('useSalesData - MTD TEST: Sample of first few:', mtdTestData?.slice(0, 3).map(t => ({
-        id: t.rb_transaction_id,
-        date: t.transaction_close_date,
-        total: t.transaction_total,
-        type: t.transaction_type
-      })));
+      console.log('📅 MTD Query - Fetching ALL records with pagination...');
 
-      // Direct SQL equivalent test for September 2024
-      if (isCurrentlySeptember2024) {
-        const { data: septTestData } = await supabase
-          .rpc('get_september_total', {});
+      let allMtdData: any[] = [];
+      let mtdFrom = 0;
+      const mtdPageSize = 1000;
+      let mtdHasMore = true;
 
-        console.log('useSalesData - September SQL test result:', septTestData);
+      while (mtdHasMore) {
+        const { data: mtdPageData, error: mtdError } = await supabase
+          .from('rb_transactions')
+          .select('rb_transaction_id, transaction_total, transaction_type, transaction_close_date, store_location_name')
+          .gte('transaction_close_date', `${monthStart}T00:00:00`)
+          .lt('transaction_close_date', monthEnd)
+          .gt('transaction_total', 0)
+          .range(mtdFrom, mtdFrom + mtdPageSize - 1)
+          .order('transaction_close_date', { ascending: false });
+
+        if (mtdError) throw mtdError;
+
+        if (mtdPageData && mtdPageData.length > 0) {
+          allMtdData = [...allMtdData, ...mtdPageData];
+          console.log(`📦 MTD: Fetched ${mtdPageData.length} records, total: ${allMtdData.length}`);
+          mtdFrom += mtdPageSize;
+          mtdHasMore = mtdPageData.length === mtdPageSize;
+        } else {
+          mtdHasMore = false;
+        }
       }
 
-      // MTD: Get ALL September 2024 transactions (like summing all daily totals)
-      console.log('📊 Fetching ALL September 2024 transactions...');
+      const mtdData = allMtdData;
+      console.log(`✅ MTD: Finished fetching ${mtdData.length} total records`);
 
-      const { data: allSeptemberData, error: mtdError } = await supabase
-        .from('rb_transactions')
-        .select('rb_transaction_id, transaction_total, transaction_type, transaction_close_date')
-        .gte('transaction_close_date', '2024-09-01T00:00:00')
-        .lt('transaction_close_date', '2024-10-01T00:00:00')
-        .gt('transaction_total', 0)
-        .limit(100000); // Increased limit to get ALL transactions
+      // Deduplicate transactions by rb_transaction_id (same as useGroupedTransactions)
+      const deduplicatedMtdData = deduplicateTransactions(mtdData || []);
 
-      if (mtdError) {
-        console.error('❌ MTD Query Error:', mtdError);
-        throw mtdError;
-      }
+      // Filter out quotes using transaction_type directly
+      const mtdCompletedSales = deduplicatedMtdData.filter(t => t.transaction_type !== 'Q');
+      const mtdRevenue = mtdCompletedSales.reduce((sum, t) => sum + (t.transaction_total || 0), 0);
 
-      console.log('📊 September raw transactions:', allSeptemberData?.length || 0);
-
-      // Deduplicate and filter quotes (same logic as transactions page)
-      const deduplicatedSeptData = deduplicateTransactions(allSeptemberData || []);
-      const septemberCompletedSales = deduplicatedSeptData.filter(t => t.transaction_type !== 'Q');
-      const mtdRevenue = septemberCompletedSales.reduce((sum, t) => sum + (t.transaction_total || 0), 0);
-
-      console.log('📊 September final MTD:', {
-        rawCount: allSeptemberData?.length || 0,
-        afterDedup: deduplicatedSeptData.length,
-        afterQuoteFilter: septemberCompletedSales.length,
-        totalRevenue: mtdRevenue
-      });
-
-      // Calculate MTD by location using September data
-      const mtdByLocation = septemberCompletedSales.reduce((acc, t) => {
+      // Calculate MTD by location using current month data
+      const mtdByLocation = mtdCompletedSales.reduce((acc, t) => {
         const location = t.store_location_name || 'Unknown';
         acc[location] = (acc[location] || 0) + t.transaction_total;
         return acc;
       }, {} as Record<string, number>);
 
-      // Get transaction items for category breakdown using September data
-      const septemberTransactionIds = septemberCompletedSales.map(t => t.rb_transaction_id);
+      // Get transaction items for category breakdown using current month completed sales
+      const mtdTransactionIds = mtdCompletedSales.map(t => t.rb_transaction_id);
       let mtdByCategory = {} as Record<string, number>;
 
-      if (septemberTransactionIds.length > 0) {
+      if (mtdTransactionIds.length > 0) {
         const { data: itemsData } = await supabase
           .from('rb_transaction_items')
           .select('category, quantity, price')
-          .in('rb_transaction_id', septemberTransactionIds);
+          .in('rb_transaction_id', mtdTransactionIds);
 
         mtdByCategory = itemsData?.reduce((acc, item) => {
           const category = item.category || 'Unknown';
@@ -214,27 +185,57 @@ export function useSalesData() {
         }, {} as Record<string, number>) || {};
       }
 
-      // YTD sales - using same approach as useGroupedTransactions
-      const { data: ytdData, error: ytdError } = await supabase
-        .from('rb_transactions')
-        .select('*')
-        .gte('transaction_close_date', `${yearStart}T00:00:00`)
-        .gt('transaction_total', 0)
-        .limit(20000)
-        .order('transaction_close_date', { ascending: false });
+      // YTD sales - with proper date bounds (January 1 to end of current year)
+      // CRITICAL: Supabase has 1000 row default limit - must paginate!
+      const yearEnd = `${currentYear + 1}-01-01T00:00:00`;
 
-      if (ytdError) throw ytdError;
-      console.log('useSalesData - YTD raw data count:', ytdData?.length || 0);
+      console.log('🗓️ YTD Query - Fetching ALL records with pagination...');
+
+      let allYtdData: any[] = [];
+      let from = 0;
+      const pageSize = 1000;
+      let hasMore = true;
+
+      while (hasMore) {
+        const { data: pageData, error: ytdError } = await supabase
+          .from('rb_transactions')
+          .select('rb_transaction_id, transaction_total, transaction_type, transaction_close_date')
+          .gte('transaction_close_date', `${yearStart}T00:00:00`)
+          .lt('transaction_close_date', yearEnd)
+          .gt('transaction_total', 0)
+          .range(from, from + pageSize - 1)
+          .order('transaction_close_date', { ascending: false });
+
+        if (ytdError) throw ytdError;
+
+        if (pageData && pageData.length > 0) {
+          allYtdData = [...allYtdData, ...pageData];
+          console.log(`📦 YTD: Fetched ${pageData.length} records, total: ${allYtdData.length}`);
+          from += pageSize;
+          hasMore = pageData.length === pageSize;
+        } else {
+          hasMore = false;
+        }
+      }
+
+      const ytdData = allYtdData;
+      console.log(`✅ YTD: Finished fetching ${ytdData.length} total records`);
 
       const deduplicatedYtdData = deduplicateTransactions(ytdData || []);
       const ytdCompletedSales = deduplicatedYtdData.filter(t => t.transaction_type !== 'Q');
       const ytdRevenue = ytdCompletedSales.reduce((sum, t) => sum + (t.transaction_total || 0), 0);
-      console.log('useSalesData - YTD sales total:', ytdRevenue);
+
+      console.log('💰 YTD Final Calculation:', {
+        rawRecords: ytdData?.length || 0,
+        afterDedup: deduplicatedYtdData.length,
+        afterQuoteFilter: ytdCompletedSales.length,
+        totalRevenue: ytdRevenue,
+        formatted: `$${ytdRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      });
 
       // Transaction count today (completed sales only)
       const transactionCount = todayCompletedSales.length;
 
-      console.log('🎯 FINAL September MTD Total:', mtdRevenue);
 
       setMetrics({
         todaySales,
@@ -373,14 +374,12 @@ export function useSalesData() {
   useEffect(() => {
     const fetchAllData = async () => {
       setLoading(true);
-      console.log('🔄 useSalesData - useEffect triggered, fetching all data...');
       await Promise.all([
         fetchSalesMetrics(),
         fetchStorePerformance(),
         fetchSalesRepPerformance()
       ]);
       setLoading(false);
-      console.log('✅ useSalesData - All data fetched and loading complete');
     };
 
     fetchAllData();

@@ -142,10 +142,13 @@ export default function DailySalesOverview() {
             </div>
             <div className="ml-4">
               <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                YTD Revenue
+                YTD Revenue (2025)
               </p>
               <p className="text-2xl font-semibold text-gray-900 dark:text-white">
                 {formatCurrency(metrics.ytdRevenue)}
+              </p>
+              <p className="text-xs text-red-600 font-mono">
+                DEBUG: {metrics.ytdRevenue} | Updated: {new Date(metrics.lastUpdated).toLocaleTimeString()}
               </p>
             </div>
           </div>
